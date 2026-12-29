@@ -14,9 +14,9 @@ void camera_init(camera_t* cam) {
     cam->speed = 1.5f;
    
     /* position */
-    cam->eye[0] = 0.0f; // x
-    cam->eye[1] = 0.0f; // y
-    cam->eye[2] = 0.0f; // z
+    cam->eye[0] = 0.184925; // x
+    cam->eye[1] = 0.2f; // y
+    cam->eye[2] = 1.170583f; // z
 
     /* target */
     cam->center[0] = 0.0f;
@@ -32,7 +32,7 @@ void camera_init(camera_t* cam) {
 void camera_move_around(input_t *input, camera_t* cam, float dt) {
     float distance_traveled = cam->speed * dt;
     if(input->forward) {
-        printf("Moving forward!\n");
+        //printf("Moving forward!\n");
         glm_normalize(cam->center);
         glm_vec3_scale(cam->center, distance_traveled, cam->center);
         glm_vec3_add(cam->eye, cam->center, cam->eye);
@@ -67,6 +67,7 @@ void camera_move_around(input_t *input, camera_t* cam, float dt) {
 }
 
 void camera_update(input_t* input, camera_t* cam, float dt) {
+    printf("Camera Position: %f, %f, %f\n", cam->eye[0], cam->eye[1], cam->eye[2]);
     camera_look_at(cam);
     camera_move_around(input, cam, dt);
 }

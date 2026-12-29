@@ -62,7 +62,9 @@ void window_loop(window_t* self) {
     
     while(!glfwWindowShouldClose(self->win)) {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        glClearColor(0.2f, 0.5f, 0.6f, 1.0f);
+
+        //TODO: Add a way to easily change the color rather than inputting float values.
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f); 
 
         self->update();
         self->render();

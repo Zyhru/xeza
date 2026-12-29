@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xeza: VAO and VBO, from your code to the driver to the GPU</title>
+<style>
+  :root {
+    --bg: #14161a; --panel: #1d2026; --panel2: #252932; --text: #e8e8e8; --dim: #8a909c;
+    --app: #6aa9ff; --drv: #b48cff; --gpu: #ffb547; --pos: #4fd1c5; --col: #f78fb3; --tex: #9aa3b2;
+    --hl: #ffe066; --bad: #ff6b6b; --good: #7bd88f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 18px; border-bottom: 1px solid #2c313b; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .controls { display: flex; gap: 8px; align-items: center; margin-left: auto; }
+  button { background: var(--panel2); color: var(--text); border: 1px solid #3a404c; border-radius: 6px; padding: 6px 14px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--hl); }
+  #counter { color: var(--dim); min-width: 64px; text-align: center; }
+  .hint { color: var(--dim); font-size: 12px; }
+  main { display: grid; grid-template-columns: minmax(330px, 30%) 1fr; gap: 14px; padding: 14px 18px; }
+  @media (max-width: 1200px) { main { grid-template-columns: 1fr; } }
+
+  .code { background: var(--panel); border-radius: 8px; padding: 10px 0; font: 12.5px/1.5 ui-monospace, Consolas, monospace; align-self: start; }
+  .code h3 { font: 600 12px system-ui, sans-serif; color: var(--dim); margin: 0 12px 4px; }
+  .code .block { margin-bottom: 12px; transition: opacity .3s; }
+  .code .block.dim { opacity: .35; }
+  .ln { display: grid; grid-template-columns: 32px 1fr; padding-right: 10px; border-left: 3px solid transparent; white-space: pre-wrap; word-break: break-word; }
+  .ln span:first-child { color: #5c6370; text-align: right; padding-right: 8px; user-select: none; }
+  .ln.on { background: rgba(255, 224, 102, .12); border-left-color: var(--hl); }
+
+  .right { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .stage { position: relative; display: grid; grid-template-columns: 1fr 34px 1.2fr 34px 1.1fr; }
+  .side { background: var(--panel); border-radius: 8px; padding: 10px; border-top: 4px solid; min-width: 0; }
+  .side > h2 { margin: 0 0 2px; font-size: 14px; }
+  .side > .sub { color: var(--dim); font-size: 12px; margin-bottom: 8px; }
+  .app { border-color: var(--app); } .app > h2 { color: var(--app); }
+  .drv { border-color: var(--drv); } .drv > h2 { color: var(--drv); }
+  .gpu { border-color: var(--gpu); } .gpu > h2 { color: var(--gpu); }
+  .gap { display: flex; align-items: center; justify-content: center; }
+  .gap div { writing-mode: vertical-rl; color: var(--dim); font-size: 11px; letter-spacing: 1px; height: 100%; display: flex; align-items: center; justify-content: center; }
+  .gap.bus div { border-left: 2px dashed #3a404c; border-right: 2px dashed #3a404c; width: 24px; }
+
+  .box { background: var(--panel2); border-radius: 6px; padding: 7px 9px; margin-bottom: 8px; transition: opacity .4s, filter .4s, outline-color .3s; outline: 2px solid transparent; }
+  .box h4 { margin: 0 0 5px; font-size: 12px; color: var(--dim); font-weight: 600; }
+  .box.gone { opacity: .25; filter: grayscale(1); }
+  .box.gone h4::after { content: "  (gone: function returned)"; color: var(--bad); }
+  .box.flash { outline-color: var(--hl); }
+  .hidden { display: none !important; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .var { display: flex; justify-content: space-between; gap: 8px; }
+  .val { color: var(--hl); font-weight: 600; }
+  .muted { color: var(--dim); }
+
+  table { border-collapse: collapse; width: 100%; font: 11.5px ui-monospace, Consolas, monospace; }
+  th, td { padding: 2px 4px; text-align: left; border-bottom: 1px solid #333944; }
+  th { color: var(--dim); font-weight: 500; }
+  td.pos { color: var(--pos); } td.col { color: var(--col); } td.tex { color: var(--tex); }
+  td.yes { color: var(--good); } td.no { color: var(--dim); }
+
+  .bytes { display: grid; grid-template-columns: 12fr 12fr 8fr; gap: 2px; margin: 3px 0; }
+  .seg { border-radius: 3px; padding: 2px 4px; font: 10.5px ui-monospace, Consolas, monospace; color: #111; transition: outline-color .3s, transform .3s; outline: 2px solid transparent; outline-offset: 1px; overflow: hidden; white-space: nowrap; }
+  .seg.pos { background: var(--pos); } .seg.col { background: var(--col); } .seg.tex { background: var(--tex); }
+  .seg.lit { outline-color: var(--hl); transform: translateY(-2px); }
+  .reserved { border: 1px dashed #4a5160; border-radius: 4px; padding: 6px; color: var(--dim); font-size: 12px; text-align: center; }
+  .empty { color: var(--dim); font-style: italic; font-size: 12px; }
+
+  .cmds { margin: 0; padding-left: 18px; font: 11.5px ui-monospace, Consolas, monospace; }
+  .cmds li { color: var(--drv); }
+  .pipe { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 11.5px; }
+  .pipe span { padding: 2px 6px; border-radius: 4px; background: #30353f; transition: background .3s, color .3s; }
+  .pipe span.lit { background: var(--gpu); color: #111; }
+  .pipe i { color: var(--dim); font-style: normal; }
+  .shader .in { padding: 1px 4px; border-radius: 3px; transition: background .3s; }
+  .shader .in.lit { background: rgba(255, 224, 102, .25); }
+  .screen svg { width: 100%; height: 54px; background: #000; border-radius: 4px; display: block; }
+  .ghosts { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 5px; }
+  .ghost { width: 14px; height: 10px; border-radius: 2px; background: var(--bad); opacity: .7; }
+  .fix { color: var(--good); font-size: 12px; }
+
+  .packet { position: absolute; padding: 5px 9px; border-radius: 6px; color: #111; font: 600 11.5px ui-monospace, Consolas, monospace; white-space: nowrap; pointer-events: none; opacity: 0; z-index: 5; }
+  .packet.call { background: var(--app); }
+  .packet.ret { background: var(--drv); }
+  .packet.data { background: var(--hl); box-shadow: 0 0 16px rgba(255, 224, 102, .5); padding: 8px 12px; }
+  .packet.gpu { background: var(--gpu); box-shadow: 0 0 16px rgba(255, 181, 71, .5); padding: 8px 12px; }
+
+  .caption { background: var(--panel); border-radius: 8px; padding: 12px 16px; border-left: 4px solid var(--hl); }
+  .caption h3 { margin: 0 0 4px; font-size: 15px; }
+  .caption p { margin: 6px 0 0; }
+  .caption code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+  .caption table { font: 12.5px system-ui, sans-serif; margin-top: 6px; }
+  .caption td, .caption th { padding: 4px 8px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--dim); }
+  .legend b { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>VAO and VBO: where the data actually lives</h1>
+  <span class="hint">Arrow keys to step, space to play or pause</span>
+  <div class="controls">
+    <button id="prev">&larr; Prev</button>
+    <button id="play">Play</button>
+    <button id="next">Next &rarr;</button>
+    <span id="counter"></span>
+  </div>
+</header>
+
+<main>
+  <div class="code">
+    <div class="block" id="block-init">
+      <h3>core/gl_core.c (once per axis, from renderer_init)</h3>
+      <div class="ln" data-l="g7"><span>7</span><span>void gl_debug_line(vec3_t p1, vec3_t p2, vec3_t color, unsigned int *vao) {</span></div>
+      <div class="ln" data-l="g8"><span>8</span><span>    vertex_t line[] = {</span></div>
+      <div class="ln" data-l="g9"><span>9</span><span>        {p1, color, 0},</span></div>
+      <div class="ln" data-l="g10"><span>10</span><span>        {p2, color, 0},</span></div>
+      <div class="ln" data-l="g11"><span>11</span><span>    };</span></div>
+      <div class="ln"><span>12</span><span></span></div>
+      <div class="ln" data-l="g13"><span>13</span><span>    unsigned int vbo;</span></div>
+      <div class="ln" data-l="g14"><span>14</span><span>    glGenBuffers(1, &amp;vbo);</span></div>
+      <div class="ln" data-l="g15"><span>15</span><span>    glGenVertexArrays(1, vao);</span></div>
+      <div class="ln"><span>16</span><span></span></div>
+      <div class="ln" data-l="g17"><span>17</span><span>    glBindVertexArray(*vao);</span></div>
+      <div class="ln" data-l="g18"><span>18</span><span>    glBindBuffer(GL_ARRAY_BUFFER, vbo);</span></div>
+      <div class="ln"><span>19</span><span></span></div>
+      <div class="ln" data-l="g20"><span>20</span><span>    glBufferData(GL_ARRAY_BUFFER, sizeof(vertex_t) * 2, &amp;line, GL_STATIC_DRAW);</span></div>
+      <div class="ln"><span>21</span><span></span></div>
+      <div class="ln" data-l="g22"><span>22</span><span>    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vertex_t), (void *) offsetof(vertex_t, pos));</span></div>
+      <div class="ln" data-l="g23"><span>23</span><span>    glEnableVertexAttribArray(0);</span></div>
+      <div class="ln"><span>24</span><span></span></div>
+      <div class="ln" data-l="g25"><span>25</span><span>    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(vertex_t), (void *) offsetof(vertex_t, color));</span></div>
+      <div class="ln" data-l="g26"><span>26</span><span>    glEnableVertexAttribArray(1);</span></div>
+      <div class="ln" data-l="g27"><span>27</span><span>}</span></div>
+    </div>
+    <div class="block" id="block-frame">
+      <h3>core/gfx.c, render() (every frame)</h3>
+      <div class="ln" data-l="f96"><span>96</span><span>    renderer_use_shader(&amp;state.renderer, REGULAR_SHADER);</span></div>
+      <div class="ln" data-l="f97"><span>97</span><span>    glm_mat4_mul(state.camera.perspective, state.camera.view, mvp_1);</span></div>
+      <div class="ln" data-l="f98"><span>98</span><span>    shader_mat4_uniform(state.renderer.shd[0].program, "mvp", mvp_1);</span></div>
+      <div class="ln"><span>99</span><span></span></div>
+      <div class="ln" data-l="f100"><span>100</span><span>    renderer_draw_line(&amp;state.renderer);</span></div>
+      <h3 style="margin-top:8px">core/renderer.c</h3>
+      <div class="ln" data-l="r75"><span>75</span><span>void renderer_draw_line(renderer_t *r) {</span></div>
+      <div class="ln" data-l="r76"><span>76</span><span>    for(int i = 0; i &lt; 3; ++i) {</span></div>
+      <div class="ln" data-l="r77"><span>77</span><span>        glBindVertexArray(line_vao[i]);</span></div>
+      <div class="ln" data-l="r78"><span>78</span><span>        glDrawArrays(GL_LINES, 0, 2);</span></div>
+      <div class="ln" data-l="r79"><span>79</span><span>    }</span></div>
+      <h3 style="margin-top:8px">core/window.c, window_loop()</h3>
+      <div class="ln" data-l="w70"><span>70</span><span>        self-&gt;render();</span></div>
+      <div class="ln"><span>71</span><span></span></div>
+      <div class="ln" data-l="w72"><span>72</span><span>        glfwSwapBuffers(self-&gt;win);</span></div>
+    </div>
+  </div>
+
+  <div class="right">
+    <div class="legend">
+      <span><b style="background:var(--app)"></b>function call into the driver</span>
+      <span><b style="background:var(--drv)"></b>value returned to your code</span>
+      <span><b style="background:var(--hl)"></b>your bytes being copied</span>
+      <span><b style="background:var(--gpu)"></b>sent to the GPU</span>
+    </div>
+    <div class="stage" id="stage">
+      <section class="side app" id="app">
+        <h2>Your program</h2>
+        <div class="sub">CPU, your variables in RAM</div>
+
+        <div class="box" id="stack">
+          <h4>Stack frame of gl_debug_line()</h4>
+          <div class="mono" style="margin-bottom:3px">vertex_t line[2] <span class="hint">(32 B each)</span></div>
+          <table>
+            <tr><th></th><th>pos</th><th>color</th><th>tex</th></tr>
+            <tr><th>[0]</th><td class="pos" data-cell>0,0,0</td><td class="col" data-cell>1,0,0</td><td class="tex" data-cell>0,0</td></tr>
+            <tr><th>[1]</th><td class="pos" data-cell>0.5,0,0</td><td class="col" data-cell>1,0,0</td><td class="tex" data-cell>0,0</td></tr>
+          </table>
+          <div class="var mono" style="margin-top:6px"><span>unsigned int vbo</span><span class="val" id="app-vbo">?</span></div>
+        </div>
+
+        <div class="box" id="globals">
+          <h4>Global (renderer.c)</h4>
+          <div class="var mono"><span>line_vao[0]</span><span class="val" id="app-vao">0</span></div>
+        </div>
+
+        <div class="box hidden" id="app-mat">
+          <h4>Stack frame of render()</h4>
+          <div class="var mono"><span>mat4 mvp_1</span><span class="val">64 B</span></div>
+        </div>
+        <p class="hint">Following the red X axis: (0,0,0) to (0.5,0,0). IDs 7 and 3 are examples; the real numbers depend on what was created first.</p>
+      </section>
+
+      <div class="gap"><div>FUNCTION CALLS</div></div>
+
+      <section class="side drv" id="drv">
+        <h2>OpenGL driver</h2>
+        <div class="sub">CPU, a library inside your process, its own memory</div>
+
+        <div class="box" id="names">
+          <h4>Name table (IDs in use)</h4>
+          <div class="var mono"><span>buffer names</span><span class="val" id="name-buf">-</span></div>
+          <div class="var mono"><span>vertex array names</span><span class="val" id="name-vao">-</span></div>
+        </div>
+
+        <div class="box" id="ctx">
+          <h4>Context state (what's currently bound)</h4>
+          <div class="var mono"><span>program</span><span class="val" id="bind-prog">none</span></div>
+          <div class="var mono"><span>vertex array</span><span class="val" id="bind-vao">none</span></div>
+          <div class="var mono"><span>GL_ARRAY_BUFFER</span><span class="val" id="bind-ab">none</span></div>
+          <div class="var mono hidden" id="uni"><span>uniform mvp (copy)</span><span class="val">64 B</span></div>
+        </div>
+
+        <div class="box hidden" id="drv-buf">
+          <h4>Buffer object #7 (the driver's record)</h4>
+          <div class="mono" id="buf-info"></div>
+          <div id="staging" class="hidden">
+            <div class="hint" style="margin-top:4px">Staging copy of your bytes (system RAM):</div>
+            <div class="bytes"><div class="seg pos">0,0,0</div><div class="seg col">1,0,0</div><div class="seg tex">tex</div></div>
+            <div class="bytes"><div class="seg pos">0.5,0,0</div><div class="seg col">1,0,0</div><div class="seg tex">tex</div></div>
+          </div>
+        </div>
+
+        <div class="box hidden" id="drv-vao">
+          <h4>Vertex array object #3: the recipe</h4>
+          <table>
+            <tr><th>slot</th><th>on</th><th>buffer</th><th>format</th><th>stride</th><th>offset</th></tr>
+            <tr id="slot0"><td>0</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+            <tr id="slot1"><td>1</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+          </table>
+        </div>
+
+        <div class="box" id="cmdbuf">
+          <h4>Command buffer (waiting to be sent)</h4>
+          <div id="cmd-empty" class="empty">empty</div>
+          <ol class="cmds" id="cmds"></ol>
+        </div>
+
+        <div class="box hidden" id="ghost-drv">
+          <h4>If gl_debug_line ran every frame...</h4>
+          <div class="mono"><span class="val" id="ghost-count">0</span> new buffer and VAO records, never deleted</div>
+          <div class="ghosts" id="ghosts"></div>
+        </div>
+      </section>
+
+      <div class="gap bus"><div>PCIe BUS</div></div>
+
+      <section class="side gpu" id="gpu">
+        <h2>GPU</h2>
+        <div class="sub">Its own processor and its own memory (VRAM)</div>
+
+        <div class="box" id="vram">
+          <h4>VRAM</h4>
+          <div class="mono muted" style="margin-bottom:5px">line shader program: machine code, uploaded at startup</div>
+          <div id="vram-none" class="empty">no storage for buffer #7 yet</div>
+          <div id="vram-res" class="reserved hidden">64 B reserved for buffer #7, not filled yet</div>
+          <div id="vram-data" class="hidden">
+            <div class="hint">Buffer #7 storage:</div>
+            <div class="bytes"><div class="seg pos" data-seg="pos">0-11 pos</div><div class="seg col" data-seg="col">12-23 col</div><div class="seg tex">24-31</div></div>
+            <div class="bytes"><div class="seg pos" data-seg="pos">32-43 pos</div><div class="seg col" data-seg="col">44-55 col</div><div class="seg tex">56-63</div></div>
+          </div>
+        </div>
+
+        <div class="box" id="pipe">
+          <h4>GPU work queue and pipeline</h4>
+          <div class="mono" id="queue">nothing queued</div>
+          <div class="pipe" style="margin-top:5px">
+            <span id="p-cp">read commands</span><i>&rarr;</i>
+            <span id="p-vf">vertex fetch</span><i>&rarr;</i>
+            <span id="p-vs">vertex shader</span><i>&rarr;</i>
+            <span id="p-ra">rasterize</span><i>&rarr;</i>
+            <span id="p-fs">fragment shader</span><i>&rarr;</i>
+            <span id="p-fb">framebuffer</span>
+          </div>
+        </div>
+
+        <div class="box shader mono" id="shader">
+          <h4>shaders/vertex.glsl inputs</h4>
+          <div><span class="in" id="in-pos">layout (location = 0) in vec3 pos;</span></div>
+          <div><span class="in" id="in-col">layout (location = 1) in vec3 color;</span></div>
+        </div>
+
+        <div class="box screen" id="screen">
+          <h4>Screen</h4>
+          <svg viewBox="0 0 200 54"><line id="screen-line" x1="100" y1="27" x2="180" y2="27" stroke="#ff3b3b" stroke-width="3" opacity="0"/></svg>
+        </div>
+
+        <div class="box hidden" id="ghost-gpu">
+          <h4>...and in VRAM</h4>
+          <div class="mono"><span class="val" id="ghost-count2">0</span> &times; 64 B allocations, never freed</div>
+        </div>
+
+        <div class="box hidden" id="fix-box">
+          <h4>What to aim for when lines move</h4>
+          <div class="fix">Keep buffer #7 and VAO #3. Each frame, send the new bytes into buffer #7's existing storage. No new names, records or allocations.</div>
+        </div>
+      </section>
+    </div>
+
+    <div class="caption">
+      <h3 id="cap-title"></h3>
+      <div id="cap-body"></div>
+    </div>
+  </div>
+</main>
+
+<script>
+const base = () => ({
+  lineFilled: false, vboVar: "?", lineVao: "0", stackGone: false, appMat: false,
+  nameBuf: "-", nameVao: "-",
+  drvBuf: "none", staging: false, drvVao: false,
+  slots: [{ rec: false, en: false }, { rec: false, en: false }],
+  bindProg: "none", bindVao: "none", bindAb: "none", uni: false,
+  cmds: [], queue: "nothing queued",
+  vram: "none", segHl: [], pipeHl: [], shaderHl: [], screenLine: false,
+  ghosts: 0, showFix: false, flash: [],
+});
+
+const CMDS = [
+  "use line shader program",
+  "set mvp = (64 B of matrix values)",
+  "vertex fetch: buffer #7 at its VRAM address, stride 32, slot 0 at +0, slot 1 at +12",
+  "draw lines: 2 vertices",
+];
+
+const steps = [
+  {
+    title: "Three places, not two",
+    body: `<p><b>Your program</b> and the <b>OpenGL driver</b> both run on the CPU, inside the same process. Every <code>gl*</code> call is an ordinary function call into the driver. The <b>GPU</b> is a separate processor with its own memory, on the other side of the PCIe bus.</p>
+           <p>Most <code>gl*</code> calls never reach the GPU. They only update the driver's bookkeeping. The driver decides when to send work and data across the bus. Exactly when is up to each driver; this shows a typical one for a separate graphics card like yours. Where OpenGL makes a guarantee, the step says so.</p>`,
+    lines: [], block: "init",
+    apply() {},
+  },
+  {
+    title: "Build the vertices on your stack",
+    body: `<p><code>line[]</code> is a local array in <code>gl_debug_line</code>'s stack frame: 2 vertices of 32 bytes. It's plain C memory. Neither the driver nor the GPU knows it exists.</p>`,
+    lines: ["g8", "g9", "g10", "g11"], block: "init",
+    apply(s) { s.lineFilled = true; s.flash = ["stack"]; },
+  },
+  {
+    title: "A local variable for an ID",
+    body: `<p><code>vbo</code> is an <code>unsigned int</code>. It will hold a <b>name</b>: just a number the driver hands out.</p>`,
+    lines: ["g13"], block: "init",
+    apply() {},
+  },
+  {
+    title: "glGenBuffers: the driver reserves a name",
+    body: `<p>A function call into the driver. In OpenGL 3.3, <code>glGenBuffers</code> only <b>reserves the number 7</b> in the driver's name table. No buffer object exists yet, and the GPU isn't involved. The number comes back as the function's output, into <code>vbo</code>.</p>`,
+    lines: ["g14"], block: "init",
+    packets: [["glGenBuffers", "app", "drv", "call"], ["7", "drv", "app", "ret"]],
+    apply(s) { s.nameBuf = "7"; s.vboVar = "7"; s.flash = ["names"]; },
+  },
+  {
+    title: "glGenVertexArrays: another name",
+    body: `<p>Same thing: the driver reserves <b>3</b> as a vertex array name and writes it through your <code>vao</code> pointer into the global <code>line_vao[0]</code>. Still no object, still nothing on the GPU.</p>`,
+    lines: ["g15"], block: "init",
+    packets: [["glGenVertexArrays", "app", "drv", "call"], ["3", "drv", "app", "ret"]],
+    apply(s) { s.nameVao = "3"; s.lineVao = "3"; s.flash = ["names", "globals"]; },
+  },
+  {
+    title: "glBindVertexArray: the VAO record is created",
+    body: `<p>Binding a name for the first time is what creates the object. The driver allocates its <b>VAO record in its own memory, on the CPU</b>, and marks it as current. From now on, attribute setup gets recorded into VAO #3.</p>
+           <p>A typical GPU has no "VAO" object. The VAO is driver bookkeeping, and at draw time the driver turns it into the GPU's own vertex-fetch setup.</p>`,
+    lines: ["g17"], block: "init",
+    packets: [["glBindVertexArray(3)", "app", "drv", "call"]],
+    apply(s) { s.drvVao = true; s.bindVao = "VAO #3"; s.flash = ["drv-vao", "ctx"]; },
+  },
+  {
+    title: "glBindBuffer: the buffer record is created",
+    body: `<p>First bind of name 7, so the driver creates <b>buffer object #7</b>: a record in driver memory with no storage yet. It's now the current <code>GL_ARRAY_BUFFER</code>.</p>`,
+    lines: ["g18"], block: "init",
+    packets: [["glBindBuffer(7)", "app", "drv", "call"]],
+    apply(s) { s.drvBuf = "nostorage"; s.bindAb = "buffer #7"; s.flash = ["drv-buf", "ctx"]; },
+  },
+  {
+    title: "glBufferData: your bytes are copied into the driver",
+    body: `<p><b>OpenGL's guarantee:</b> once this call returns, the driver no longer needs your <code>line[]</code>. So the driver must have copied your 64 bytes somewhere it owns before returning.</p>
+           <p><b>What a typical driver does:</b> it picks where the buffer's real storage will live (VRAM for <code>GL_STATIC_DRAW</code> on a separate graphics card) and reserves 64 bytes there. Then it copies your bytes into a <b>staging area in system RAM</b> and returns right away. The copy into VRAM happens later.</p>`,
+    lines: ["g20"], block: "init",
+    packets: [["64 bytes from line[]", "app", "drv", "data"]],
+    apply(s) { s.drvBuf = "alloc"; s.staging = true; s.vram = "reserved"; s.flash = ["drv-buf", "vram"]; },
+  },
+  {
+    title: "glVertexAttribPointer(0, ...): recipe slot 0",
+    body: `<p>Pure driver bookkeeping. VAO #3 records: slot 0 is 3 floats read from <b>buffer #7</b> (whatever is bound to <code>GL_ARRAY_BUFFER</code> right now), starting at byte 0, stepping 32 bytes per vertex.</p>
+           <p>Nothing moves to the GPU, and no vertex data is touched.</p>`,
+    lines: ["g22"], block: "init",
+    packets: [["glVertexAttribPointer(0...)", "app", "drv", "call"]],
+    apply(s) { s.slots[0].rec = true; s.flash = ["drv-vao"]; },
+  },
+  {
+    title: "glEnableVertexAttribArray(0)",
+    body: `<p>Slot 0 on. Another flag in the driver's VAO record.</p>`,
+    lines: ["g23"], block: "init",
+    packets: [["glEnableVertexAttribArray(0)", "app", "drv", "call"]],
+    apply(s) { s.slots[0].en = true; },
+  },
+  {
+    title: "Slot 1: the color",
+    body: `<p>Same buffer and stride, offset 12. Texcoords get no slot, so those 8 bytes are never read.</p>`,
+    lines: ["g25", "g26"], block: "init",
+    packets: [["glVertexAttribPointer(1...)", "app", "drv", "call"]],
+    apply(s) { s.slots[1].rec = true; s.slots[1].en = true; s.flash = ["drv-vao"]; },
+  },
+  {
+    title: "gl_debug_line returns",
+    body: `<p>Your stack frame is gone: <code>line[]</code> and <code>vbo</code> no longer exist. The driver still has its records and its staging copy, so nothing is lost.</p>
+           <p>Your program keeps only the number 3 in <code>line_vao[0]</code>. The number 7 is lost on your side. VAO #3 still knows it, so drawing works, but you can never call <code>glDeleteBuffers</code> on it.</p>`,
+    lines: ["g27"], block: "init",
+    apply(s) { s.stackGone = true; },
+  },
+  {
+    title: "Later, inside the driver: the upload to VRAM",
+    body: `<p>At a moment the driver chooses (often just before the first draw that needs the data), it tells the GPU's <b>copy engine</b> to pull the 64 bytes across PCIe into buffer #7's VRAM storage. That's a DMA transfer; the CPU doesn't copy the bytes itself. Afterwards the staging copy can be freed.</p>
+           <p>On a laptop's integrated GPU there's no separate VRAM and no PCIe trip: the "GPU memory" is part of system RAM. The rest of the model is the same.</p>`,
+    lines: [], block: "init",
+    packets: [["DMA: 64 bytes", "drv", "gpu", "gpu"]],
+    apply(s) { s.staging = false; s.vram = "filled"; s.flash = ["vram"]; },
+  },
+  {
+    title: "Every frame: program and uniform",
+    body: `<p><code>glUseProgram</code> sets the current program in the driver's context. <code>glUniformMatrix4fv</code> (inside your <code>shader_mat4_uniform</code>) <b>copies</b> the 64 bytes of <code>mvp_1</code> into the driver, like <code>glBufferData</code> did. Your <code>mvp_1</code> can go away when <code>render()</code> returns.</p>
+           <p>Both are function calls into the driver. Nothing has gone to the GPU yet.</p>`,
+    lines: ["f96", "f97", "f98"], block: "frame",
+    packets: [["glUseProgram", "app", "drv", "call"], ["mvp: 64 bytes", "app", "drv", "data"]],
+    apply(s) { s.appMat = true; s.bindProg = "line shader"; s.uni = true; s.flash = ["ctx"]; },
+  },
+  {
+    title: "Every frame: glBindVertexArray(line_vao[i])",
+    body: `<p>The driver sets "current VAO = 3" in its context. Still CPU-only.</p>`,
+    lines: ["f100", "r77"], block: "frame",
+    packets: [["glBindVertexArray(3)", "app", "drv", "call"]],
+    apply(s) { s.bindVao = "VAO #3"; s.flash = ["ctx"]; },
+  },
+  {
+    title: "Every frame: glDrawArrays records commands; it doesn't draw",
+    body: `<p>The driver checks the current state, then <b>encodes GPU commands</b> into its command buffer: which program, the uniform values, where buffer #7 is in VRAM and how to read it (from VAO #3's recipe), and "draw 2 vertices as lines".</p>
+           <p>Then it returns, usually within microseconds. Nothing has been drawn yet. That's why timing a draw call with a CPU clock tells you almost nothing about GPU cost (your plan uses GPU timer queries for that in Phase 3).</p>`,
+    lines: ["r78"], block: "frame",
+    packets: [["glDrawArrays", "app", "drv", "call"]],
+    apply(s) { s.cmds = CMDS.slice(); s.flash = ["cmdbuf"]; },
+  },
+  {
+    title: "glfwSwapBuffers: the batch goes to the GPU",
+    body: `<p>This is where work crosses the bus. The driver <b>submits</b> the frame's command buffer (all 3 axes and the model, not just this one line) through the operating system's GPU driver to the GPU's queue, along with a request to show the finished image. A driver also submits when its command buffer fills up, or when you call <code>glFlush</code>.</p>
+           <p>Your code carries on and starts the next frame. The GPU usually runs about a frame behind.</p>`,
+    lines: ["w72"], block: "frame",
+    packets: [["glfwSwapBuffers", "app", "drv", "call"], ["command buffer", "drv", "gpu", "gpu"]],
+    apply(s) { s.cmds = []; s.queue = "1 frame of commands queued"; s.pipeHl = ["p-cp"]; s.flash = ["pipe"]; },
+  },
+  {
+    title: "The GPU executes: vertex data is read from VRAM",
+    body: `<p>The GPU reads the commands. Vertex fetch uses the recipe the driver translated: vertex 0 reads bytes 0-11 into <code>pos</code> and 12-23 into <code>color</code>; vertex 1 steps 32 bytes ahead. Your vertex shader runs once per vertex, the line is rasterized, the fragment shader colors its pixels, and the result lands in the framebuffer in VRAM.</p>
+           <p>Every vertex byte here came from VRAM. The CPU sent none of them this frame.</p>`,
+    lines: [], block: "frame",
+    apply(s) { s.queue = "running"; s.pipeHl = ["p-cp", "p-vf", "p-vs", "p-ra", "p-fs", "p-fb"]; s.segHl = ["pos", "col"]; s.shaderHl = ["pos", "col"]; s.screenLine = true; s.flash = ["vram", "shader", "screen"]; },
+  },
+  {
+    title: "Where everything lives",
+    body: `<table>
+             <tr><th>Thing</th><th>Where it lives</th></tr>
+             <tr><td><code>line[]</code>, <code>mvp_1</code></td><td>Your stack. Copied into the driver, then gone when the function returns.</td></tr>
+             <tr><td>IDs (7, 3)</td><td>Your variables, plus the driver's name table.</td></tr>
+             <tr><td>VAO recipe, current bindings, uniform values</td><td>Driver memory, CPU side. Turned into GPU commands at each draw.</td></tr>
+             <tr><td>Buffer contents</td><td>Briefly in a driver staging area, then VRAM. Read from VRAM every frame.</td></tr>
+             <tr><td>Commands</td><td>Driver's command buffer, sent to the GPU in batches (at swap, when full, or on glFlush).</td></tr>
+           </table>`,
+    lines: [], block: "frame",
+    apply(s) { s.queue = "done"; s.pipeHl = []; s.segHl = []; s.shaderHl = []; },
+  },
+  {
+    title: "Later: what if a line has to move?",
+    body: `<p>If you called <code>gl_debug_line</code> every frame to get new endpoints there, it would also run lines 14-20 every frame: a new name, a new buffer record, a new VAO record, and a new VRAM allocation, each one never deleted. That's 60 of each per second, per line.</p>`,
+    lines: ["g14", "g15", "g17", "g18", "g20"], block: "init",
+    apply(s) { s.ghosts = 60; s.screenLine = true; },
+  },
+  {
+    title: "What to aim for",
+    body: `<p>Create once and keep both IDs. Each frame, send just the new bytes into the <b>existing</b> buffer, then draw. The driver copies your new bytes and schedules the upload, but no new objects or allocations get created.</p>
+           <p>How to send data into an existing buffer is for you to look up when you get there.</p>`,
+    lines: [], block: "init",
+    apply(s) { s.ghosts = 0; s.showFix = true; s.flash = ["fix-box"]; },
+  },
+];
+
+const $ = (id) => document.getElementById(id);
+let cur = 0, timer = null, gen = 0;
+
+function state(i) {
+  const s = base();
+  for (let k = 0; k <= i; k++) { s.flash = []; steps[k].apply(s); }
+  return s;
+}
+
+function draw(i, animate) {
+  const st = steps[i], s = state(i);
+  const myGen = ++gen;
+
+  document.querySelectorAll(".ln").forEach((el) => el.classList.toggle("on", st.lines.includes(el.dataset.l)));
+  $("block-init").classList.toggle("dim", st.block !== "init");
+  $("block-frame").classList.toggle("dim", st.block !== "frame");
+
+  document.querySelectorAll("[data-cell]").forEach((c) => {
+    c.dataset.v ??= c.textContent;
+    c.textContent = s.lineFilled ? c.dataset.v : "-";
+  });
+  $("app-vbo").textContent = s.vboVar;
+  $("app-vao").textContent = s.lineVao;
+  $("stack").classList.toggle("gone", s.stackGone);
+  $("app-mat").classList.toggle("hidden", !s.appMat);
+
+  $("name-buf").textContent = s.nameBuf;
+  $("name-vao").textContent = s.nameVao;
+  $("bind-prog").textContent = s.bindProg;
+  $("bind-vao").textContent = s.bindVao;
+  $("bind-ab").textContent = s.bindAb;
+  $("uni").classList.toggle("hidden", !s.uni);
+
+  $("drv-buf").classList.toggle("hidden", s.drvBuf === "none");
+  $("buf-info").innerHTML = s.drvBuf === "nostorage"
+    ? `size: 0 <span class="muted">(no storage yet)</span>`
+    : `size: 64 B, usage: STATIC_DRAW<br>storage: VRAM`;
+  $("staging").classList.toggle("hidden", !s.staging);
+
+  $("drv-vao").classList.toggle("hidden", !s.drvVao);
+  const offsets = ["+0", "+12"];
+  s.slots.forEach((sl, n) => {
+    const tds = $("slot" + n).children;
+    tds[1].textContent = sl.en ? "yes" : "no";
+    tds[1].className = sl.en ? "yes" : "no";
+    tds[2].textContent = sl.rec ? "#7" : "-";
+    tds[3].textContent = sl.rec ? "3 float" : "-";
+    tds[4].textContent = sl.rec ? "32" : "-";
+    tds[5].textContent = sl.rec ? offsets[n] : "-";
+  });
+
+  $("cmd-empty").classList.toggle("hidden", s.cmds.length > 0);
+  $("cmds").innerHTML = s.cmds.map((c) => `<li>${c}</li>`).join("");
+  $("queue").textContent = s.queue;
+
+  $("vram-none").classList.toggle("hidden", s.vram !== "none");
+  $("vram-res").classList.toggle("hidden", s.vram !== "reserved");
+  $("vram-data").classList.toggle("hidden", s.vram !== "filled");
+  document.querySelectorAll("[data-seg]").forEach((g) => g.classList.toggle("lit", s.segHl.includes(g.dataset.seg)));
+  document.querySelectorAll(".pipe span").forEach((p) => p.classList.toggle("lit", s.pipeHl.includes(p.id)));
+  $("in-pos").classList.toggle("lit", s.shaderHl.includes("pos"));
+  $("in-col").classList.toggle("lit", s.shaderHl.includes("col"));
+  $("screen-line").setAttribute("opacity", s.screenLine ? 1 : 0);
+
+  $("ghost-drv").classList.toggle("hidden", s.ghosts === 0);
+  $("ghost-gpu").classList.toggle("hidden", s.ghosts === 0);
+  $("fix-box").classList.toggle("hidden", !s.showFix);
+  const g = $("ghosts");
+  g.innerHTML = "";
+  const setGhosts = (n) => { $("ghost-count").textContent = n; $("ghost-count2").textContent = n; };
+  if (s.ghosts && animate) {
+    let n = 0;
+    setGhosts(0);
+    const tick = setInterval(() => {
+      if (myGen !== gen || n >= s.ghosts) return clearInterval(tick);
+      n++;
+      g.appendChild(Object.assign(document.createElement("div"), { className: "ghost" }));
+      setGhosts(n);
+    }, 40);
+  } else if (s.ghosts) {
+    for (let n = 0; n < s.ghosts; n++) g.appendChild(Object.assign(document.createElement("div"), { className: "ghost" }));
+    setGhosts(s.ghosts);
+  }
+
+  document.querySelectorAll(".box").forEach((b) => b.classList.remove("flash"));
+  if (animate) s.flash.forEach((id) => $(id) && $(id).classList.add("flash"));
+
+  $("cap-title").textContent = `${i + 1}. ${st.title}`;
+  $("cap-body").innerHTML = st.body;
+  $("counter").textContent = `${i + 1} / ${steps.length}`;
+
+  if (animate && st.packets) {
+    st.packets.forEach((p, k) => setTimeout(() => { if (myGen === gen) fly(...p); }, k * 1000));
+  }
+}
+
+function fly(text, from, to, kind) {
+  const stage = $("stage"), sr = stage.getBoundingClientRect();
+  const a = $(from).getBoundingClientRect(), b = $(to).getBoundingClientRect();
+  const p = document.createElement("div");
+  p.className = "packet " + kind;
+  p.textContent = text;
+  stage.appendChild(p);
+  const w = p.offsetWidth;
+  const rightward = a.left < b.left;
+  const x0 = (rightward ? a.right : a.left) - sr.left - w / 2;
+  const x1 = (rightward ? b.left : b.right) - sr.left - w / 2;
+  const y = (kind === "ret" ? 0.56 : kind === "gpu" ? 0.36 : 0.46) * sr.height;
+  p.style.top = y + "px";
+  const anim = p.animate(
+    [{ left: x0 + "px", opacity: 0 }, { opacity: 1, offset: 0.15 }, { opacity: 1, offset: 0.85 }, { left: x1 + "px", opacity: 0 }],
+    { duration: kind === "data" || kind === "gpu" ? 1500 : 900, easing: "ease-in-out" }
+  );
+  anim.onfinish = () => p.remove();
+}
+
+function go(i) { cur = Math.max(0, Math.min(steps.length - 1, i)); draw(cur, true); }
+function play() {
+  if (timer) { clearInterval(timer); timer = null; $("play").textContent = "Play"; return; }
+  if (cur === steps.length - 1) go(0);
+  $("play").textContent = "Pause";
+  timer = setInterval(() => { if (cur >= steps.length - 1) return play(); go(cur + 1); }, 6000);
+}
+
+$("prev").onclick = () => go(cur - 1);
+$("next").onclick = () => go(cur + 1);
+$("play").onclick = play;
+document.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight") go(cur + 1);
+  else if (e.key === "ArrowLeft") go(cur - 1);
+  else if (e.key === " ") { e.preventDefault(); play(); }
+});
+go(0);
+</script>
+</body>
+</html>

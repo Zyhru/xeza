@@ -56,7 +56,6 @@ Breaks will happen. When you come back:
 
 Don't reread everything, don't reorganize, and don't start over.
 
-
 ## Phase 1: Break the camera wall
 
 **Goal:** your own math library and camera, written from scratch. When you're done, cglm is gone from xeza and you can explain every line of the camera.
@@ -73,7 +72,7 @@ One warning about the Primer: it uses row vectors and a left-handed coordinate s
 
 ### Step 0: Set up
 
-- [ ] Commit `core/texture.h`. `gl_core.h` includes it, but it was never added to git, so xeza doesn't build from a fresh clone.
+- [x] Commit `core/texture.h`. `gl_core.h` includes it, but it was never added to git, so xeza doesn't build from a fresh clone.
 - [x] Install RenderDoc. Capture a frame of xeza and find your `mvp` uniform and the vertex shader output in the Mesh Viewer.
 - [x] Add a `make test` target and an empty `tests/math_test.c`. This is where your math gets checked against cglm.
 
@@ -85,7 +84,7 @@ FGED1 sections 1.1, 1.2, 1.5 and 1.6. 3Blue1Brown: "Vectors", "Linear combinatio
 - [x] Write `vec3_add`, `vec3_sub`, `vec3_scale`, `vec3_dot`, `vec3_length`, `vec3_normalize` and `vec3_cross` for your `vec3_t`.
 - [ ] Test each one against cglm in `tests/math_test.c`. Compare with a small tolerance like 1e-5.
 - [x] Build a debug line drawer: `debug_line(from, to, color)` collects lines during the frame and draws them all at once with `GL_LINES`. Every visual test from here on uses it.
-- [ ] Visual test: draw the world axes at the origin. X red, Y green, Z blue.
+- [x] Visual test: draw the world axes at the origin. X red, Y green, Z blue.
 - [ ] Visual test: draw two vectors `a` and `b` and their cross product. Predict which way `a × b` points before you run it. Then swap them.
 - [ ] Fix the `right` vector in `camera.c` (it points left) and fix the A and D signs to match.
 

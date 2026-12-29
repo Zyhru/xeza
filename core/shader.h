@@ -1,13 +1,20 @@
 #ifndef SHADER_H 
 #define SHADER_H 
-
 #include "api.h"
 #include "xmath.h"
 
 #define INFO_LOG_SIZE 512
 
+typedef enum {
+    NONE,
+    OBJ_SHADER,
+    REGULAR_SHADER
+} shader_type_e;
+
 typedef struct {
     unsigned int program;
+    char *vertex_name;
+    char *fragment_name;
 } shader_t;
 
 typedef struct {

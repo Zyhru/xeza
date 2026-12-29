@@ -236,7 +236,8 @@ int obj_load(model_t* model, const char* obj_file) {
             model->meshes[s].vertex_buff = vb;
             model->meshes[s].index_buff = ib;
             //model->meshes[s].texture.name = materials[mat_index].diffuse_texname;
-        }
+            
+        } // end of iterating through a mesh
 
         #if 0
         for(int i = 0; i < model->num_of_meshes; ++i) {

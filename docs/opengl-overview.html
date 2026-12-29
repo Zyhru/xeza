@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xeza: OpenGL from CPU to GPU, the big picture</title>
+<style>
+  :root {
+    --bg: #14161a; --panel: #1d2026; --panel2: #252932; --text: #e8e8e8; --dim: #8a909c;
+    --app: #6aa9ff; --drv: #b48cff; --os: #7bd88f; --gpu: #ffb547; --vram: #f78fb3; --hl: #ffe066;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 18px; border-bottom: 1px solid #2c313b; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .controls { display: flex; gap: 8px; align-items: center; margin-left: auto; }
+  button { background: var(--panel2); color: var(--text); border: 1px solid #3a404c; border-radius: 6px; padding: 6px 14px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--hl); }
+  #counter { color: var(--dim); min-width: 64px; text-align: center; }
+  .hint { color: var(--dim); font-size: 12px; }
+  main { max-width: 1250px; margin: 0 auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+
+  #diagram { position: relative; display: flex; flex-direction: column; gap: 8px; }
+  .row { display: grid; gap: 8px; align-items: stretch; }
+  .row-label { font-size: 12px; font-weight: 600; letter-spacing: 1px; color: var(--dim); margin: 2px 0 -4px; }
+  .cpu-row { grid-template-columns: 1fr 1.6fr 1fr; }
+  .gpu-row { grid-template-columns: repeat(7, 1fr); }
+  .vram-row { grid-template-columns: repeat(6, 1fr) 1.1fr; }
+  .bus { text-align: center; color: var(--dim); font-size: 12px; letter-spacing: 2px; border-top: 2px dashed #3a404c; border-bottom: 2px dashed #3a404c; padding: 4px; }
+
+  .node { background: var(--panel); border-radius: 8px; padding: 8px 10px; border-top: 3px solid; transition: background .3s, box-shadow .3s, opacity .3s; opacity: .55; min-width: 0; }
+  .node.on { opacity: 1; background: #2a2f3a; box-shadow: 0 0 0 2px var(--hl); }
+  .node h3 { margin: 0; font-size: 13px; }
+  .node p { margin: 3px 0 0; font-size: 11.5px; color: var(--dim); line-height: 1.35; }
+  .n-app { border-color: var(--app); } .n-app h3 { color: var(--app); }
+  .n-drv { border-color: var(--drv); } .n-drv h3 { color: var(--drv); }
+  .n-os { border-color: var(--os); } .n-os h3 { color: var(--os); }
+  .n-gpu { border-color: var(--gpu); } .n-gpu h3 { color: var(--gpu); }
+  .n-vram { border-color: var(--vram); } .n-vram h3 { color: var(--vram); }
+  .n-disp { border-color: #ddd; }
+  .subs { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .sub { font-size: 11.5px; padding: 2px 7px; border-radius: 4px; background: #30353f; transition: background .3s, color .3s; }
+  .sub.on { background: var(--drv); color: #111; }
+  .fill { font: 11px ui-monospace, Consolas, monospace; color: var(--hl); margin-top: 3px; min-height: 15px; }
+
+  .packet { position: absolute; padding: 5px 9px; border-radius: 6px; color: #111; font: 600 11.5px ui-monospace, Consolas, monospace; white-space: nowrap; pointer-events: none; opacity: 0; z-index: 5; }
+  .packet.call { background: var(--app); }
+  .packet.data { background: var(--hl); box-shadow: 0 0 14px rgba(255, 224, 102, .5); }
+  .packet.gpu { background: var(--gpu); box-shadow: 0 0 14px rgba(255, 181, 71, .5); }
+
+  #timeline { background: var(--panel); border-radius: 8px; padding: 10px 14px; position: relative; }
+  .lane { display: grid; grid-template-columns: 70px 1fr; align-items: center; margin: 6px 0; }
+  .lane span { font-size: 12px; color: var(--dim); }
+  .track { position: relative; height: 26px; background: #20242b; border-radius: 4px; }
+  .blk { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; color: #111; font: 600 11px system-ui; display: flex; align-items: center; justify-content: center; }
+  #cursor { position: absolute; top: 4px; bottom: 4px; width: 2px; background: var(--hl); left: 70px; box-shadow: 0 0 8px var(--hl); }
+
+  .caption { background: var(--panel); border-radius: 8px; padding: 12px 16px; border-left: 4px solid var(--hl); }
+  .caption h3 { margin: 0 0 4px; font-size: 15px; }
+  .caption p { margin: 6px 0 0; }
+  .caption code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+  .caption table { border-collapse: collapse; width: 100%; margin-top: 6px; font-size: 13px; }
+  .caption td, .caption th { padding: 4px 8px; border-bottom: 1px solid #333944; text-align: left; vertical-align: top; }
+  .caption th { color: var(--dim); font-weight: 500; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OpenGL, the big picture: from your C code to pixels</h1>
+  <span class="hint">Arrow keys to step, space to play or pause</span>
+  <div class="controls">
+    <button id="prev">&larr; Prev</button>
+    <button id="play">Play</button>
+    <button id="next">Next &rarr;</button>
+    <span id="counter"></span>
+  </div>
+</header>
+
+<main>
+  <div id="diagram">
+    <div class="row-label">CPU AND SYSTEM RAM</div>
+    <div class="row cpu-row">
+      <div class="node n-app" id="app"><h3>xeza (your code)</h3><p>Input, camera, matrices, and gl* calls</p></div>
+      <div class="node n-drv" id="drv">
+        <h3>OpenGL driver</h3><p>A library loaded into your process. Every gl* call is a function call into it.</p>
+        <div class="subs">
+          <span class="sub" id="d-state">context state</span>
+          <span class="sub" id="d-comp">shader compiler</span>
+          <span class="sub" id="d-cmd">command buffer</span>
+        </div>
+        <div class="fill" id="cmd-fill"></div>
+      </div>
+      <div class="node n-os" id="os"><h3>OS kernel GPU driver</h3><p>Shares the GPU between programs, manages GPU memory, queues submitted work</p></div>
+    </div>
+
+    <div class="bus">PCIe BUS</div>
+
+    <div class="row-label">GPU</div>
+    <div class="row gpu-row">
+      <div class="node n-gpu" id="g-cp"><h3>Command processor</h3><p>Reads the submitted commands and sets up state</p></div>
+      <div class="node n-gpu" id="g-vf"><h3>Vertex fetch</h3><p>Reads attributes from buffers, using the layout from the VAO</p></div>
+      <div class="node n-gpu" id="g-vs"><h3>Vertex shader</h3><p>Your code, once per vertex. Outputs clip space</p></div>
+      <div class="node n-gpu" id="g-clip"><h3>Clip, divide, viewport</h3><p>Fixed hardware: clip space to NDC to pixels</p></div>
+      <div class="node n-gpu" id="g-ra"><h3>Rasterizer</h3><p>Which pixels each triangle or line covers</p></div>
+      <div class="node n-gpu" id="g-fs"><h3>Fragment shader</h3><p>Your code, once per covered pixel. Outputs a color</p></div>
+      <div class="node n-gpu" id="g-om"><h3>Depth test and write</h3><p>Keeps the nearest, writes the framebuffer</p></div>
+    </div>
+
+    <div class="row-label">VRAM (THE GPU'S OWN MEMORY)</div>
+    <div class="row vram-row">
+      <div class="node n-vram" id="v-code"><h3>Shader code</h3><p>Compiled programs</p><div class="fill" id="f-code"></div></div>
+      <div class="node n-vram" id="v-bufs"><h3>Buffers</h3><p>Vertices, indices</p><div class="fill" id="f-bufs"></div></div>
+      <div class="node n-vram" id="v-tex"><h3>Textures</h3><p>Images (none in xeza yet)</p></div>
+      <div class="node n-vram" id="v-depth"><h3>Depth buffer</h3><p>One depth per pixel</p><div class="fill" id="f-depth"></div></div>
+      <div class="node n-vram" id="v-back"><h3>Back buffer</h3><p>Image being drawn</p><div class="fill" id="f-back"></div></div>
+      <div class="node n-vram" id="v-front"><h3>Front buffer</h3><p>Image on screen</p><div class="fill" id="f-front"></div></div>
+      <div class="node n-disp" id="disp"><h3>Display</h3><p>Reads the front buffer every refresh</p></div>
+    </div>
+  </div>
+
+  <div id="timeline" class="hidden">
+    <div class="lane"><span>CPU</span><div class="track" id="t-cpu"></div></div>
+    <div class="lane"><span>GPU</span><div class="track" id="t-gpu"></div></div>
+    <div id="cursor"></div>
+  </div>
+
+  <div class="caption">
+    <h3 id="cap-title"></h3>
+    <div id="cap-body"></div>
+  </div>
+</main>
+
+<script>
+const ALL = ["app", "drv", "os", "g-cp", "g-vf", "g-vs", "g-clip", "g-ra", "g-fs", "g-om", "v-code", "v-bufs", "v-tex", "v-depth", "v-back", "v-front", "disp"];
+
+const base = () => ({ fills: { code: "", bufs: "", depth: "", back: "", front: "" }, cmd: "" });
+
+const steps = [
+  {
+    title: "The cast",
+    body: `<p>Four players. <b>Your code</b> and the <b>OpenGL driver</b> run on the CPU, in the same process: the driver is a library, and calling <code>glDrawArrays</code> is an ordinary function call into it. The <b>OS kernel driver</b> shares the GPU between every program on the machine. The <b>GPU</b> is a separate processor with its own memory (VRAM), on the other side of the PCIe bus.</p>
+           <p>Most gl* calls only change the driver's bookkeeping. Real work reaches the GPU in batches. The rest of this walks through when, and what.</p>`,
+    on: ALL,
+  },
+  {
+    title: "Startup: the window and the context",
+    body: `<p><code>glfwCreateWindow</code> asks the operating system for a window and an OpenGL <b>context</b>. The context is a big structure inside the driver that holds all OpenGL state: what's bound, which program is in use, the clear color, whether depth testing is on. That's what people mean by "OpenGL is a state machine": most gl* calls read or change this structure.</p>
+           <p>The window's images get allocated in VRAM: a back buffer to draw into, a front buffer being shown, and a depth buffer (you asked for depth with <code>GL_DEPTH_TEST</code>). Glad then looks up the address of every gl* function in the driver.</p>`,
+    on: ["app", "drv", "os", "v-depth", "v-back", "v-front"],
+    subs: ["d-state"],
+    packets: [["create window + context", "app", "drv", "call"], ["allocate framebuffers", "os", "v-back", "gpu"]],
+    apply(s) { s.fills.depth = "allocated"; s.fills.back = "allocated"; s.fills.front = "allocated"; },
+  },
+  {
+    title: "Startup: shaders get compiled on the CPU",
+    body: `<p><code>glShaderSource</code> copies your GLSL text into the driver. <code>glCompileShader</code> and <code>glLinkProgram</code> run the driver's <b>compiler, on the CPU</b>, turning GLSL into machine code for your specific GPU. That's why a GLSL typo shows up in your C program's error log and not on the GPU. (Some drivers finish the last part of compiling later, at the first draw.)</p>
+           <p>The machine code is uploaded to VRAM. Your program gets back an ID, like <code>shd[0].program</code>.</p>`,
+    on: ["app", "drv", "v-code"],
+    subs: ["d-comp"],
+    packets: [["GLSL text", "app", "drv", "data"], ["machine code", "drv", "v-code", "gpu"]],
+    apply(s) { s.fills.code = "2 programs"; },
+  },
+  {
+    title: "Startup: vertex data gets copied up",
+    body: `<p><code>glBufferData</code> copies your vertices and indices into memory the driver owns, then returns. The driver uploads them into VRAM via DMA when it chooses. The VAO's recipe (which buffer, stride, offsets) stays in the driver as bookkeeping. <code>docs/vao-vbo.html</code> shows this part step by step.</p>
+           <p>After startup, the model's vertices live in VRAM and don't cross the bus again.</p>`,
+    on: ["app", "drv", "v-bufs"],
+    subs: ["d-state"],
+    packets: [["vertices + indices", "app", "drv", "data"], ["DMA upload", "drv", "v-bufs", "gpu"]],
+    apply(s) { s.fills.bufs = "model + 3 axes"; },
+  },
+  {
+    title: "Each frame, part 1: update, CPU only",
+    body: `<p><code>update()</code> reads input, moves the camera, and builds matrices with cglm (and soon your own math). There are no gl* calls here, so neither the driver nor the GPU is involved. Meanwhile the GPU may still be busy drawing the <i>previous</i> frame.</p>`,
+    on: ["app"],
+  },
+  {
+    title: "Each frame, part 2: record commands",
+    body: `<p><code>render()</code> calls <code>glClear</code>, <code>glUseProgram</code>, <code>glUniformMatrix4fv</code> (the driver copies the 64 bytes of your matrix), <code>glBindVertexArray</code>, and <code>glDrawElements</code> / <code>glDrawArrays</code>.</p>
+           <p>For each one, the driver checks it, updates the context, and for clears and draws <b>appends commands to its command buffer</b>. Each call returns almost immediately. Nothing has been drawn yet.</p>`,
+    on: ["app", "drv"],
+    subs: ["d-state", "d-cmd"],
+    packets: [["glClear", "app", "drv", "call"], ["glUseProgram + mvp", "app", "drv", "call"], ["glDrawElements", "app", "drv", "call"], ["glDrawArrays x3", "app", "drv", "call"]],
+    apply(s) { s.cmd = "clear, model draw, 3 line draws, waiting"; },
+  },
+  {
+    title: "Each frame, part 3: submit",
+    body: `<p><code>glfwSwapBuffers</code> makes the driver hand the whole command buffer to the OS kernel driver, along with a request to show the finished image. The kernel driver queues it for the GPU. A driver also submits early if its command buffer fills up, or when you call <code>glFlush</code>.</p>
+           <p>Then <code>glfwSwapBuffers</code> returns and your loop starts the next frame, while the GPU works on this one.</p>`,
+    on: ["app", "drv", "os", "g-cp"],
+    subs: ["d-cmd"],
+    packets: [["glfwSwapBuffers", "app", "drv", "call"], ["command buffer", "drv", "os", "gpu"], ["submit", "os", "g-cp", "gpu"]],
+    apply(s) { s.cmd = "submitted"; },
+  },
+  {
+    title: "GPU: the command processor",
+    body: `<p>The GPU's front end reads the commands one by one. It sets the program, the uniform values, and where each attribute lives in VRAM. Then it starts the draws. From here on, everything runs on the GPU.</p>`,
+    on: ["g-cp"],
+    apply(s) { s.cmd = "submitted"; },
+  },
+  {
+    title: "GPU: vertex fetch and the vertex shader",
+    body: `<p><b>Vertex fetch</b> reads each vertex's attributes from the buffers in VRAM, following the layout your VAO described. Your <b>vertex shader</b>, loaded from VRAM, runs once per vertex, with thousands running in parallel. It computes <code>gl_Position = mvp * vec4(pos, 1.0)</code>, a position in <b>clip space</b>.</p>`,
+    on: ["g-vf", "g-vs", "v-bufs", "v-code"],
+    packets: [["vertex data", "v-bufs", "g-vf", "gpu"]],
+  },
+  {
+    title: "GPU: clip, divide, viewport",
+    body: `<p>Fixed hardware you don't program:</p>
+           <p><b>Clipping</b> cuts away whatever is outside the view volume, including anything behind the camera or nearer than the near plane. That's why parts of your Z line vanished.<br>
+           <b>Perspective divide</b>: x, y and z are divided by w, which gives NDC, where -1 to 1 is the visible range. This is the step that makes far things smaller.<br>
+           <b>Viewport</b>: NDC is mapped to pixel coordinates using <code>glViewport</code>.</p>
+           <p>Your plan's Steps 3 and 5 are about exactly these spaces.</p>`,
+    on: ["g-clip"],
+  },
+  {
+    title: "GPU: the rasterizer",
+    body: `<p>For every triangle or line, the rasterizer finds which pixels it covers and produces a <b>fragment</b> for each one. It also interpolates the vertex shader's outputs across the shape. Your <code>objectColor</code> arrives at each fragment this way.</p>`,
+    on: ["g-ra"],
+  },
+  {
+    title: "GPU: fragment shader, depth test, write",
+    body: `<p>Your <b>fragment shader</b> runs once per fragment and outputs a color. Then the <b>depth test</b> compares the fragment's depth with what's already in the depth buffer at that pixel, and keeps only the nearest. That's why your model hides the parts of the axes behind it. Survivors are written into the <b>back buffer</b>.</p>
+           <p><code>glClear</code> at the start of the frame reset both buffers. That's why you clear depth along with color.</p>`,
+    on: ["g-fs", "g-om", "v-depth", "v-back"],
+    packets: [["pixels", "g-om", "v-back", "gpu"]],
+    apply(s) { s.fills.depth = "this frame's depths"; s.fills.back = "frame N, finished"; },
+  },
+  {
+    title: "Present: the back buffer becomes the front buffer",
+    body: `<p>When the frame is done, the two buffers swap roles. The finished image becomes the front buffer and the display reads it on its next refresh. The old front buffer becomes the new back buffer for the next frame.</p>
+           <p>That's <b>double buffering</b>: you never see a half-drawn frame. It's also why the function is called <code>glfwSwapBuffers</code>.</p>`,
+    on: ["v-back", "v-front", "disp"],
+    packets: [["swap", "v-back", "v-front", "gpu"]],
+    apply(s) { s.fills.back = "free for frame N+1"; s.fills.front = "frame N (on screen)"; },
+  },
+  {
+    title: "The CPU and GPU work at the same time",
+    body: `<p>While the GPU draws frame N, your code is already updating and recording frame N+1. The CPU usually runs one to three frames ahead. If it gets too far ahead, the driver makes it wait, typically inside <code>glfwSwapBuffers</code>. With vsync on, that wait lines frames up with the display's refresh.</p>
+           <p>So a CPU timer around a draw call measures the cost of <i>recording</i> it, not drawing it. GPU timer queries (your plan's Phase 3) measure the drawing.</p>`,
+    on: ["app", "drv", "g-cp", "g-vs", "g-fs"],
+    timeline: true,
+  },
+  {
+    title: "Where everything lives",
+    body: `<table>
+      <tr><th>Thing</th><th>Where</th><th>Crosses the bus</th></tr>
+      <tr><td>Your variables, matrices, <code>line[]</code></td><td>Your program's RAM</td><td>Only when you pass them to a gl* call that copies</td></tr>
+      <tr><td>Context state, VAO recipes, bindings, uniform values</td><td>Driver memory, CPU side</td><td>Turned into commands at each draw</td></tr>
+      <tr><td>Commands</td><td>Driver's command buffer</td><td>Every frame, in batches</td></tr>
+      <tr><td>Shader machine code</td><td>VRAM, compiled on the CPU</td><td>Once, at startup</td></tr>
+      <tr><td>Vertex buffers, textures</td><td>VRAM, briefly staged in the driver</td><td>Once, unless you update them</td></tr>
+      <tr><td>Depth buffer, back and front buffers</td><td>VRAM</td><td>Never; the display reads straight from VRAM</td></tr>
+    </table>`,
+    on: ALL,
+  },
+  {
+    title: "On your machine",
+    body: `<p><b>xeza in WSL:</b> your WSL install has Mesa's <code>d3d12</code> OpenGL driver plus NVIDIA's WSL libraries, which is the standard WSLg setup. There, the "OpenGL driver" box is really two layers: Mesa <b>translates your OpenGL calls into Direct3D 12</b>, which then runs on your NVIDIA GPU through Microsoft's GPU passthrough. Same model, one extra translation step. To confirm, run <code>glxinfo -B</code> (from the <code>mesa-utils</code> package); the renderer line should mention D3D12 and your NVIDIA card.</p>
+           <p><b>xeza.exe on Windows</b> talks to NVIDIA's own OpenGL driver directly, with no translation. That's also the build to open in RenderDoc, which records your gl* calls at the driver boundary in this diagram.</p>`,
+    on: ["app", "drv", "os"],
+  },
+];
+
+const $ = (id) => document.getElementById(id);
+let cur = 0, timer = null, gen = 0, cursorAnim = null;
+
+function state(i) {
+  const s = base();
+  for (let k = 0; k <= i; k++) if (steps[k].apply) steps[k].apply(s);
+  return s;
+}
+
+function buildTimeline() {
+  const colors = ["#6aa9ff", "#b48cff", "#7bd88f", "#ffb547", "#f78fb3"];
+  const cpu = $("t-cpu"), gpu = $("t-gpu");
+  cpu.innerHTML = gpu.innerHTML = "";
+  for (let f = 0; f < 5; f++) {
+    const c = document.createElement("div");
+    c.className = "blk"; c.textContent = "frame " + (f + 1) + ": update + record";
+    Object.assign(c.style, { left: (f * 19 + 0.5) + "%", width: "15%", background: colors[f] });
+    cpu.appendChild(c);
+    if (f < 4) {
+      const g = document.createElement("div");
+      g.className = "blk"; g.textContent = "frame " + (f + 1) + ": draw";
+      Object.assign(g.style, { left: (f * 19 + 16) + "%", width: "17%", background: colors[f] });
+      gpu.appendChild(g);
+    }
+  }
+}
+
+function draw(i, animate) {
+  const st = steps[i], s = state(i);
+  const myGen = ++gen;
+
+  ALL.forEach((id) => $(id).classList.toggle("on", st.on.includes(id)));
+  document.querySelectorAll(".sub").forEach((e) => e.classList.toggle("on", (st.subs || []).includes(e.id)));
+  ["code", "bufs", "depth", "back", "front"].forEach((k) => ($("f-" + k).textContent = s.fills[k]));
+  $("cmd-fill").textContent = s.cmd ? "command buffer: " + s.cmd : "";
+
+  $("timeline").classList.toggle("hidden", !st.timeline);
+  if (cursorAnim) { cursorAnim.cancel(); cursorAnim = null; }
+  if (!$("timeline").classList.contains("hidden")) {
+    const tl = $("timeline"), w = tl.clientWidth;
+    cursorAnim = $("cursor").animate([{ left: "84px" }, { left: (w - 16) + "px" }], { duration: 6000, iterations: Infinity });
+  }
+
+  $("cap-title").textContent = `${i + 1}. ${st.title}`;
+  $("cap-body").innerHTML = st.body;
+  $("counter").textContent = `${i + 1} / ${steps.length}`;
+
+  if (animate && st.packets) {
+    st.packets.forEach((p, k) => setTimeout(() => { if (myGen === gen) fly(...p); }, k * 900));
+  }
+}
+
+function fly(text, from, to, kind) {
+  const d = $("diagram"), dr = d.getBoundingClientRect();
+  const a = $(from).getBoundingClientRect(), b = $(to).getBoundingClientRect();
+  const p = document.createElement("div");
+  p.className = "packet " + kind;
+  p.textContent = text;
+  d.appendChild(p);
+  const w = p.offsetWidth, h = p.offsetHeight;
+  const x0 = a.left + a.width / 2 - dr.left - w / 2, y0 = a.top + a.height / 2 - dr.top - h / 2;
+  const x1 = b.left + b.width / 2 - dr.left - w / 2, y1 = b.top + b.height / 2 - dr.top - h / 2;
+  const anim = p.animate(
+    [{ left: x0 + "px", top: y0 + "px", opacity: 0 }, { opacity: 1, offset: 0.15 }, { opacity: 1, offset: 0.85 }, { left: x1 + "px", top: y1 + "px", opacity: 0 }],
+    { duration: kind === "call" ? 1000 : 1500, easing: "ease-in-out" }
+  );
+  anim.onfinish = () => p.remove();
+}
+
+function go(i) { cur = Math.max(0, Math.min(steps.length - 1, i)); draw(cur, true); }
+function play() {
+  if (timer) { clearInterval(timer); timer = null; $("play").textContent = "Play"; return; }
+  if (cur === steps.length - 1) go(0);
+  $("play").textContent = "Pause";
+  timer = setInterval(() => { if (cur >= steps.length - 1) return play(); go(cur + 1); }, 7000);
+}
+
+$("prev").onclick = () => go(cur - 1);
+$("next").onclick = () => go(cur + 1);
+$("play").onclick = play;
+document.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight") go(cur + 1);
+  else if (e.key === "ArrowLeft") go(cur - 1);
+  else if (e.key === " ") { e.preventDefault(); play(); }
+});
+buildTimeline();
+go(0);
+</script>
+</body>
+</html>
